@@ -1,0 +1,9 @@
+/*
+!/.gitignore
+!/README.md
+!/deploy.ps1
+!/index.html
+!/style.css
+!/app.js
+!/schedule.js
+!/schedule.test.js

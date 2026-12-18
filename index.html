@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>蒸煮排程台</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">≋</span><div><strong>蒸煮排程台</strong><small>冻煮金枪鱼 · 生产计划</small></div></div>
+    <div class="header-actions">
+      <span class="save-indicator" id="save-indicator">已在本机保存</span>
+      <button type="button" class="button subtle" id="reset-btn">恢复示例</button>
+      <button type="button" class="button subtle" id="export-btn">导出 CSV</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-heading">
+      <div><p class="eyebrow">生产调度 / 排程总览</p><h1>蒸煮与喷淋计划</h1><p class="intro">15 个锅位与对应喷淋栏，逐锅核对出锅、喷淋和进喷雾间时间。</p></div>
+      <div class="rules"><span>每锅最多 6 车</span><span>进锅间隔 5 分钟</span><span>转运各 3 分钟</span></div>
+    </section>
+
+    <div class="summary" id="summary"></div>
+
+    <div class="workspace">
+      <section class="panel plan-panel">
+        <div class="section-heading"><div><p class="eyebrow">01 / 计划输入</p><h2>轮次设置</h2></div><button type="button" class="button primary" id="add-round">＋ 添加轮次</button></div>
+        <div id="rounds"></div>
+        <p class="hint">同一生产日期的所有轮次方向一致：第 1 天 1→15、次日 15→1 交替。规格按进锅顺序分配。规格首锅只填时:分，早于本轮首锅时按次日计算；逐锅时间可单独调整。时长优先级：逐锅、本轮规格、规格库、轮次默认。</p>
+      </section>
+
+      <aside class="panel watch-panel">
+        <div class="section-heading"><div><p class="eyebrow">02 / 时间检查</p><h2>指定时刻</h2></div></div>
+        <div class="time-control"><label for="watch-time">查看日期与时间</label><div class="time-row"><input type="datetime-local" id="watch-time"><button type="button" class="button subtle" id="now-btn">现在</button></div></div>
+        <div class="time-nav"><button type="button" class="button subtle" id="prev-event">← 上一事项</button><button type="button" class="button subtle" id="next-event">下一事项 →</button></div>
+        <div id="at-time"></div>
+        <div class="watch-divider"></div>
+        <h3>接下来的事项</h3>
+        <div id="upcoming"></div>
+      </aside>
+    </div>
+
+    <section class="panel catalog-panel">
+      <div class="section-heading"><div><p class="eyebrow">规格资料</p><h2>规格时长库</h2></div><button type="button" class="button primary" id="add-preset">＋ 添加规格</button></div>
+      <div id="catalog"></div>
+      <p class="hint">时长留空时沿用轮次默认值；已在轮次里单独设置的时长仍优先。请按实际工艺填写和核对规格时长。</p>
+    </section>
+
+    <section class="panel alert-panel">
+      <div class="section-heading"><div><p class="eyebrow">03 / 冲突核对</p><h2>后轮出锅检查</h2></div><span class="count-badge" id="warning-count"></span></div>
+      <div id="validation"></div>
+      <div id="warnings"></div>
+    </section>
+
+    <section class="panel timeline-panel">
+      <div class="section-heading"><div><p class="eyebrow">04 / 可视化排程</p><h2>锅位时间轴</h2></div><div class="legend"><span><i class="legend-cook"></i>蒸煮</span><span><i class="legend-spray"></i>喷淋</span><span><i class="legend-cursor"></i>指定时刻</span></div></div>
+      <div class="timeline-scroll" id="timeline-scroll"><div id="timeline"></div></div>
+      <p class="hint">同一行代表同号蒸煮锅与喷淋栏；短间隙为转运时间。时间轴可横向滚动。</p>
+    </section>
+
+    <section class="panel detail-panel">
+      <div class="section-heading"><div><p class="eyebrow">05 / 精确时间</p><h2>逐锅明细</h2></div><span id="detail-count" class="muted"></span></div>
+      <div class="table-scroll"><table><thead><tr><th>锅次</th><th>规格</th><th>车数</th><th>进锅</th><th>出锅</th><th>进喷淋</th><th>喷淋结束</th><th>进喷雾间</th><th>当前状态</th></tr></thead><tbody id="detail-body"></tbody></table></div>
+    </section>
+    <footer>喷雾间按“锅次”容纳 15 锅。由于未设置离开喷雾间的时间，本工具不判断喷雾间占用容量。</footer>
+  </main>
+  <script src="./schedule.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
