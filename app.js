@@ -2,7 +2,8 @@
   "use strict";
 
   const S = window.Schedule;
-  const KEY = "tuna-cook-schedule-v1";
+  const KEY = "tuna-cook-schedule-v2";
+  const OLD_KEY = "tuna-cook-schedule-v1";
   const $ = id => document.getElementById(id);
   const pad = value => String(value).padStart(2, "0");
   const localInput = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -28,9 +29,14 @@
     next.setDate(next.getDate() + 1);
     next.setHours(3, 0, 0, 0);
     return {
+      productionDay: localInput(day).slice(0, 10),
+      start: localInput(day),
       rounds: [
-        { productionDay: localInput(day).slice(0, 10), carts: 90, start: localInput(day), cook: "4:38", spray: "2:30", overrides: {}, specs: [{ presetId: "spec-1", pots: 15 }] },
-        { productionDay: localInput(day).slice(0, 10), carts: 90, start: localInput(next), cook: "4:38", spray: "2:30", overrides: {}, specs: [{ presetId: "spec-2", pots: 9 }, { presetId: "spec-3", pots: 6 }] }
+        { direction: "forward", overrides: {}, specs: [{ presetId: "spec-1", carts: 90, stagger: 5, toSpray: 3, toRoom: 3 }] },
+        { direction: "forward", overrides: {}, specs: [
+          { presetId: "spec-2", carts: 54, start: localInput(next), cook: "4:38", spray: "2:30", stagger: 5, toSpray: 3, toRoom: 3 },
+          { presetId: "spec-3", carts: 36, cook: "4:38", spray: "2:30", stagger: 5, toSpray: 3, toRoom: 3 }
+        ] }
       ],
       catalog: defaultCatalog(),
       watch: localInput(new Date(day.getTime() + 10 * 60000))
@@ -39,16 +45,42 @@
 
   function load() {
     try {
-      const saved = JSON.parse(localStorage.getItem(KEY));
+      const current = localStorage.getItem(KEY);
+      const saved = JSON.parse(current || localStorage.getItem(OLD_KEY));
       if (saved && Array.isArray(saved.rounds) && saved.rounds.length && typeof saved.watch === "string") {
         if (!Array.isArray(saved.catalog)) saved.catalog = defaultCatalog();
-        const originalDay = saved.rounds[0].productionDay || saved.rounds[0].start?.slice(0, 10) || "";
-        saved.rounds.forEach(round => {
-          if (round.productionDay == null) round.productionDay = originalDay;
+        saved.productionDay ??= saved.rounds[0].productionDay || saved.rounds[0].start?.slice(0, 10) || "";
+        saved.start ??= saved.rounds[0].start || "";
+        const baseDay = S.parseLocalDateTime(`${saved.productionDay}T00:00`);
+        saved.rounds.forEach((round, index) => {
+          if (!round.direction) {
+            const day = S.parseLocalDateTime(`${round.productionDay || saved.productionDay}T00:00`);
+            const days = baseDay === null || day === null ? 0 : Math.round((day - baseDay) / 86400000);
+            round.direction = Math.abs(days) % 2 ? "reverse" : "forward";
+          }
           if (!Array.isArray(round.specs) || !round.specs.length) {
             round.specs = [{ name: "", pots: Math.max(1, Math.min(15, Math.ceil(Number(round.carts) / 6) || 1)) }];
           }
-          round.specs.forEach(group => {
+          let remaining = Number(round.carts) || 90;
+          round.specs.forEach((group, groupIndex) => {
+            if (group.carts === undefined) {
+              group.carts = Math.min(remaining, (Number(group.pots) || 1) * 6);
+              remaining -= group.carts;
+              if (groupIndex === 0 && index > 0 && !group.start && !group.startTime) group.startTime = round.start?.slice(11, 16) || "";
+              if (group.startTime && round.start) {
+                const absolute = S.resolveStartTime(S.parseLocalDateTime(round.start), group.startTime);
+                if (absolute !== null) group.startTime = clock(absolute);
+              }
+              if (group.start) {
+                group.startTime = group.start.slice(11, 16);
+                group.start = "";
+              }
+              if (!group.cook && !saved.catalog.find(item => item.id === group.presetId)?.cook) group.cook = round.cook || "";
+              if (!group.spray && !saved.catalog.find(item => item.id === group.presetId)?.spray) group.spray = round.spray || "";
+            }
+            group.stagger ??= 5;
+            group.toSpray ??= 3;
+            group.toRoom ??= 3;
             if (group.presetId || !group.name) return;
             let preset = saved.catalog.find(item => item.name === group.name);
             if (!preset) {
@@ -59,6 +91,9 @@
             group.presetId = preset.id;
           });
         });
+        if (!current) {
+          try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (_) { /* Continue in memory. */ }
+        }
         return saved;
       }
     } catch (_) { /* Storage can be unavailable for local files. */ }
@@ -91,64 +126,52 @@
   function renderRounds(schedule) {
     $("rounds").innerHTML = state.rounds.map((round, index) => {
       const name = S.roundName(index);
-      const count = Math.min(15, Math.ceil(Number(round.carts) / 6) || 0);
+      const count = Math.min(15, round.specs.reduce((total, group) => total + (Math.ceil(Number(group.carts) / 6) || 0), 0));
+      const totalCarts = round.specs.reduce((total, group) => total + (Number(group.carts) || 0), 0);
+      const canAddSpec = count < 15 || round.specs.some(group => Number(group.carts) > 6);
       const order = S.potOrder(state.rounds, index, count);
+      const batches = schedule.batches.filter(batch => batch.roundIndex === index);
       const rows = Array.from({ length: count }, (_, pot) => {
         const lane = order[pot];
         const override = round.overrides?.[lane - 1] || {};
-        const carts = Math.min(6, Number(round.carts) - pot * 6);
-        let allocated = 0;
-        let groupOffset = 0;
+        let offset = 0;
         const group = round.specs.find(item => {
-          const start = allocated;
-          allocated += Number(item.pots) || 0;
-          if (pot >= start && pot < allocated) groupOffset = start;
-          return pot >= start && pot < allocated;
+          const start = offset;
+          offset += Math.ceil(Number(item.carts) / 6) || 0;
+          return pot >= start && pot < offset;
         });
-        const roundStart = S.parseLocalDateTime(round.start);
-        const base = group?.startTime && roundStart !== null
-          ? S.resolveStartTime(roundStart, group.startTime)
-          : S.parseLocalDateTime(group?.start || round.start);
-        const offset = group?.startTime || group?.start ? pot - groupOffset : pot;
-        const suggested = base === null ? "" : stamp(base + offset * S.STAGGER_MIN * 60000);
+        const batch = batches.find(item => item.lane === lane);
+        const suggested = batch ? stamp(batch.inPot) : "";
         const preset = presetFor(group);
-        return `<tr><td>${name}${lane}</td><td>${escapeHTML(preset?.name || group?.name || "未分配")}</td><td>${carts} 车</td>
+        return `<tr><td>${name}${lane}</td><td>${escapeHTML(preset?.name || group?.name || "未分配")}</td><td>${batch?.carts ?? "—"} 车</td>
           <td><input type="datetime-local" aria-label="${name}${lane} 进锅时间" data-round="${index}" data-pot="${lane - 1}" data-override="start" value="${escapeHTML(override.start || "")}"><span class="default-time">${suggested ? `默认 ${suggested}` : "请检查时间"}</span></td>
-          <td><input aria-label="${name}${lane} 蒸煮时长" data-round="${index}" data-pot="${lane - 1}" data-override="cook" value="${escapeHTML(override.cook || "")}" placeholder="${escapeHTML(group?.cook || preset?.cook || round.cook)}"></td>
-          <td><input aria-label="${name}${lane} 喷淋时长" data-round="${index}" data-pot="${lane - 1}" data-override="spray" value="${escapeHTML(override.spray || "")}" placeholder="${escapeHTML(group?.spray || preset?.spray || round.spray)}"></td></tr>`;
+          <td><input aria-label="${name}${lane} 蒸煮时长" data-round="${index}" data-pot="${lane - 1}" data-override="cook" value="${escapeHTML(override.cook || "")}" placeholder="${escapeHTML(group?.cook || preset?.cook || "时:分")}"></td>
+          <td><input aria-label="${name}${lane} 喷淋时长" data-round="${index}" data-pot="${lane - 1}" data-override="spray" value="${escapeHTML(override.spray || "")}" placeholder="${escapeHTML(group?.spray || preset?.spray || "时:分")}"></td></tr>`;
       }).join("");
-      let specOffset = 0;
       const specRows = round.specs.map((group, groupIndex) => {
-        const base = S.parseLocalDateTime(round.start);
-        const expected = base === null ? null : base + specOffset * S.STAGGER_MIN * 60000;
-        const actual = group.startTime && base !== null ? S.resolveStartTime(base, group.startTime)
-          : group.start ? S.parseLocalDateTime(group.start) : expected;
-        const suggested = actual === null ? "" : stamp(actual);
-        specOffset += Number(group.pots) || 0;
+        const priorPots = round.specs.slice(0, groupIndex).reduce((total, item) => total + (Math.ceil(Number(item.carts) / 6) || 0), 0);
+        const actual = batches.find(batch => batch.sequence === priorPots + 1)?.inPot;
+        const suggested = actual ? stamp(actual) : "";
         return (
         `<div class="spec-row">
           <div class="field"><label for="spec-choice-${index}-${groupIndex}">规格 ${groupIndex + 1}</label><select id="spec-choice-${index}-${groupIndex}" data-round="${index}" data-spec="${groupIndex}" data-spec-field="presetId"><option value="">选择规格</option>${state.catalog.map(item => `<option value="${escapeHTML(item.id)}" ${group.presetId === item.id ? "selected" : ""}>${escapeHTML(item.name || "未命名规格")}</option>`).join("")}</select></div>
-          <div class="field"><label for="spec-pots-${index}-${groupIndex}">锅数</label><input id="spec-pots-${index}-${groupIndex}" type="number" min="1" max="15" step="1" data-round="${index}" data-spec="${groupIndex}" data-spec-field="pots" value="${escapeHTML(group.pots)}"></div>
-          <div class="field"><label for="spec-start-${index}-${groupIndex}">首锅进锅 (时:分)</label><input id="spec-start-${index}-${groupIndex}" type="time" data-round="${index}" data-spec="${groupIndex}" data-spec-field="startTime" value="${escapeHTML(group.startTime || group.start?.slice(11, 16) || "")}"><span class="default-time">${suggested ? `生效 ${suggested}` : "请检查轮次时间"}</span></div>
-          <div class="field"><label for="spec-cook-${index}-${groupIndex}">本轮蒸煮</label><input id="spec-cook-${index}-${groupIndex}" type="text" inputmode="numeric" data-round="${index}" data-spec="${groupIndex}" data-spec-field="cook" value="${escapeHTML(group.cook || "")}" placeholder="${escapeHTML(presetFor(group)?.cook || round.cook)}"></div>
-          <div class="field"><label for="spec-spray-${index}-${groupIndex}">本轮喷淋</label><input id="spec-spray-${index}-${groupIndex}" type="text" inputmode="numeric" data-round="${index}" data-spec="${groupIndex}" data-spec-field="spray" value="${escapeHTML(group.spray || "")}" placeholder="${escapeHTML(presetFor(group)?.spray || round.spray)}"></div>
+          <div class="field"><label for="spec-carts-${index}-${groupIndex}">车数</label><input id="spec-carts-${index}-${groupIndex}" type="number" min="1" max="90" step="1" data-round="${index}" data-spec="${groupIndex}" data-spec-field="carts" value="${escapeHTML(group.carts)}"></div>
+          <div class="field"><label for="spec-start-${index}-${groupIndex}">首锅进锅 (时:分)</label><input id="spec-start-${index}-${groupIndex}" type="time" data-round="${index}" data-spec="${groupIndex}" data-spec-field="startTime" value="${escapeHTML(group.startTime || group.start?.slice(11, 16) || "")}"><span class="default-time">${suggested ? `生效 ${suggested}` : "请检查时间"}</span></div>
+          <div class="field"><label for="spec-stagger-${index}-${groupIndex}">逐锅间隔 (分)</label><input id="spec-stagger-${index}-${groupIndex}" type="number" min="0" max="1440" data-round="${index}" data-spec="${groupIndex}" data-spec-field="stagger" value="${escapeHTML(group.stagger)}"></div>
+          <div class="field"><label for="spec-cook-${index}-${groupIndex}">蒸煮 (时:分)</label><input id="spec-cook-${index}-${groupIndex}" type="text" inputmode="numeric" data-round="${index}" data-spec="${groupIndex}" data-spec-field="cook" value="${escapeHTML(group.cook || "")}" placeholder="${escapeHTML(presetFor(group)?.cook || "如 4:38")}"></div>
+          <div class="field"><label for="spec-to-spray-${index}-${groupIndex}">出锅→喷淋 (分)</label><input id="spec-to-spray-${index}-${groupIndex}" type="number" min="0" max="1440" data-round="${index}" data-spec="${groupIndex}" data-spec-field="toSpray" value="${escapeHTML(group.toSpray)}"></div>
+          <div class="field"><label for="spec-spray-${index}-${groupIndex}">喷淋 (时:分)</label><input id="spec-spray-${index}-${groupIndex}" type="text" inputmode="numeric" data-round="${index}" data-spec="${groupIndex}" data-spec-field="spray" value="${escapeHTML(group.spray || "")}" placeholder="${escapeHTML(presetFor(group)?.spray || "如 2:30")}"></div>
+          <div class="field"><label for="spec-to-room-${index}-${groupIndex}">喷淋→喷雾间 (分)</label><input id="spec-to-room-${index}-${groupIndex}" type="number" min="0" max="1440" data-round="${index}" data-spec="${groupIndex}" data-spec-field="toRoom" value="${escapeHTML(group.toRoom)}"></div>
           <button type="button" class="button danger spec-remove" data-remove-spec="${index}" data-spec="${groupIndex}" ${round.specs.length === 1 ? "disabled" : ""} aria-label="删除第 ${index + 1} 轮规格 ${groupIndex + 1}">删除</button>
         </div>`);
       }).join("");
-      const canAddSpec = round.specs.some(group => Number(group.pots) > 1);
       const error = schedule.errors.some(text => text.startsWith(`${name}轮`) || new RegExp(`^${name}\\d+：`).test(text));
       return `<article class="round">
-        <div class="round-head"><div class="round-title"><span class="round-letter">${name}</span><div>第 ${index + 1} 轮 <span class="round-meta">${count} 锅 · ${round.carts || 0} 车 · ${order[0] === 15 ? "15→1" : "1→15"}${error ? " · 需修正" : ""}</span></div></div>
+        <div class="round-head"><div class="round-title"><span class="round-letter">${name}</span><div>第 ${index + 1} 轮 <span class="round-meta">${count} 锅 · ${totalCarts} 车${error ? " · 需修正" : ""}</span></div></div>
+          <div class="direction" role="group" aria-label="第 ${index + 1} 轮排锅方向"><button type="button" data-direction="forward" data-round="${index}" aria-pressed="${round.direction === "forward"}">1→15</button><button type="button" data-direction="reverse" data-round="${index}" aria-pressed="${round.direction === "reverse"}">15→1</button></div>
           <div class="round-actions"><button type="button" class="button" data-toggle="${index}" aria-expanded="${expanded.has(index)}">${expanded.has(index) ? "收起逐锅" : "逐锅调整"}</button><button type="button" class="button danger" data-remove="${index}" ${state.rounds.length === 1 ? "disabled" : ""} aria-label="删除第 ${index + 1} 轮">删除</button></div></div>
-        <div class="round-grid">
-          <div class="field"><label for="day-${index}">生产日期（决定方向）</label><input id="day-${index}" type="date" data-round="${index}" data-field="productionDay" value="${escapeHTML(round.productionDay || "")}"></div>
-          <div class="field"><label for="start-${index}">本轮首锅进锅时间</label><input id="start-${index}" type="datetime-local" data-round="${index}" data-field="start" value="${escapeHTML(round.start)}"></div>
-          <div class="field"><label for="carts-${index}">蒸煮车数</label><input id="carts-${index}" type="number" min="1" max="90" step="1" data-round="${index}" data-field="carts" value="${escapeHTML(round.carts)}"></div>
-          <div class="field"><label for="cook-${index}">默认蒸煮 (时:分)</label><input id="cook-${index}" type="text" inputmode="numeric" data-round="${index}" data-field="cook" value="${escapeHTML(round.cook)}"></div>
-          <div class="field"><label for="spray-${index}">默认喷淋 (时:分)</label><input id="spray-${index}" type="text" inputmode="numeric" data-round="${index}" data-field="spray" value="${escapeHTML(round.spray)}"></div>
-        </div>
         <div class="specs"><div class="specs-heading"><strong>鱼的规格</strong><button type="button" class="button" data-add-spec="${index}" ${canAddSpec ? "" : "disabled"}>＋ 添加规格</button></div>${specRows}</div>
-        <div class="round-expand" ${expanded.has(index) ? "" : "hidden"}><div class="round-expand-title">逐锅进锅时间留空则按规格首锅每隔 5 分钟排入。时长优先级：逐锅、本轮规格、规格库、轮次默认。</div><div class="override-scroll"><table class="override-table"><thead><tr><th>锅次</th><th>规格</th><th>车数</th><th>进锅时间</th><th>蒸煮时长</th><th>喷淋时长</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+        <div class="round-expand" ${expanded.has(index) ? "" : "hidden"}><div class="round-expand-title">逐锅时间留空则使用规格设置；时长优先级：逐锅、当前规格、规格库。</div><div class="override-scroll"><table class="override-table"><thead><tr><th>锅次</th><th>规格</th><th>车数</th><th>进锅时间</th><th>蒸煮时长</th><th>喷淋时长</th></tr></thead><tbody>${rows}</tbody></table></div></div>
       </article>`;
     }).join("");
   }
@@ -233,9 +256,11 @@
   }
 
   function render(options = {}) {
-    const schedule = S.buildSchedule(state.rounds, state.catalog);
+    const schedule = S.buildSchedule(state.rounds, state.catalog, state);
     const time = S.parseLocalDateTime(state.watch) ?? Date.now();
     if (!options.keepRounds) renderRounds(schedule);
+    $("production-day").value = state.productionDay;
+    $("plan-start").value = state.start?.slice(11, 16) || "";
     renderCatalog();
     $("watch-time").value = state.watch;
     renderSummary(schedule, time);
@@ -250,9 +275,7 @@
     const target = event.target;
     const index = Number(target.dataset.round);
     if (!Number.isInteger(index) || !state.rounds[index]) return;
-    if (target.dataset.field) {
-      state.rounds[index][target.dataset.field] = target.dataset.field === "carts" ? target.value === "" ? "" : Number(target.value) : target.value.trim();
-    } else if (target.dataset.override) {
+    if (target.dataset.override) {
       state.rounds[index].overrides ||= {};
       state.rounds[index].overrides[target.dataset.pot] ||= {};
       state.rounds[index].overrides[target.dataset.pot][target.dataset.override] = target.value.trim();
@@ -265,7 +288,7 @@
         group.cook = "";
         group.spray = "";
       }
-      group[target.dataset.specField] = target.dataset.specField === "pots"
+      group[target.dataset.specField] = ["carts", "stagger", "toSpray", "toRoom"].includes(target.dataset.specField)
         ? target.value === "" ? "" : Number(target.value)
         : target.value.trim();
     }
@@ -276,7 +299,11 @@
     const remove = event.target.closest("[data-remove]");
     const addSpec = event.target.closest("[data-add-spec]");
     const removeSpec = event.target.closest("[data-remove-spec]");
-    if (toggle) {
+    const direction = event.target.closest("[data-direction]");
+    if (direction) {
+      state.rounds[Number(direction.dataset.round)].direction = direction.dataset.direction;
+      render();
+    } else if (toggle) {
       const index = Number(toggle.dataset.toggle);
       expanded.has(index) ? expanded.delete(index) : expanded.add(index);
       render();
@@ -286,24 +313,36 @@
       render();
     } else if (addSpec) {
       const groups = state.rounds[Number(addSpec.dataset.addSpec)].specs;
-      const donorIndex = groups.findLastIndex(group => Number(group.pots) > 1);
-      if (donorIndex < 0) return;
-      groups[donorIndex].pots -= 1;
-      groups.splice(donorIndex + 1, 0, { presetId: "", pots: 1, startTime: "", cook: "", spray: "" });
+      const occupied = groups.reduce((total, item) => total + (Math.ceil(Number(item.carts) / 6) || 0), 0);
+      let newCarts = 6;
+      if (occupied >= 15) {
+        const donor = [...groups].reverse().find(item => Number(item.carts) > 6);
+        if (!donor) return;
+        newCarts = donor.carts % 6 || 6;
+        donor.carts -= newCarts;
+      }
+      groups.push({ presetId: "", carts: newCarts, startTime: "", cook: "", spray: "", stagger: 5, toSpray: 3, toRoom: 3 });
       render();
     } else if (removeSpec) {
       const groups = state.rounds[Number(removeSpec.dataset.removeSpec)].specs;
       if (groups.length <= 1) return;
-      const index = Number(removeSpec.dataset.spec);
-      const [removed] = groups.splice(index, 1);
-      groups[Math.max(0, index - 1)].pots = Number(groups[Math.max(0, index - 1)].pots) + Number(removed.pots);
+      groups.splice(Number(removeSpec.dataset.spec), 1);
       render();
     }
   });
   $("add-round").addEventListener("click", () => {
-    const previous = state.rounds.at(-1);
-    const base = S.parseLocalDateTime(previous.start) ?? Date.now();
-    state.rounds.push({ productionDay: previous.productionDay, carts: 90, start: localInput(new Date(base + 6 * 3600000)), cook: previous.cook, spray: previous.spray, overrides: {}, specs: [{ presetId: "", pots: 15, startTime: "", cook: "", spray: "" }] });
+    state.rounds.push({ direction: state.rounds.at(-1).direction, overrides: {}, specs: [
+      { presetId: "", carts: 90, startTime: "", cook: "", spray: "", stagger: 5, toSpray: 3, toRoom: 3 }
+    ] });
+    render();
+  });
+  $("production-day").addEventListener("change", event => {
+    state.productionDay = event.target.value;
+    state.start = `${state.productionDay}T${state.start?.slice(11, 16) || "20:50"}`;
+    render();
+  });
+  $("plan-start").addEventListener("change", event => {
+    state.start = `${state.productionDay}T${event.target.value}`;
     render();
   });
   $("catalog").addEventListener("change", event => {
@@ -331,7 +370,7 @@
   $("now-btn").addEventListener("click", () => { state.watch = localInput(new Date()); render({ keepRounds: true }); });
   for (const [id, direction] of [["prev-event", -1], ["next-event", 1]]) {
     $(id).addEventListener("click", () => {
-      const events = S.buildSchedule(state.rounds, state.catalog).events;
+      const events = S.buildSchedule(state.rounds, state.catalog, state).events;
       const time = S.parseLocalDateTime(state.watch) ?? Date.now();
       const event = direction < 0 ? events.filter(item => item.time < time).at(-1) : events.find(item => item.time > time);
       if (event) { state.watch = localInput(new Date(event.time)); render({ keepRounds: true }); }
@@ -345,7 +384,7 @@
     }
   });
   $("export-btn").addEventListener("click", () => {
-    const { batches } = S.buildSchedule(state.rounds, state.catalog);
+    const { batches } = S.buildSchedule(state.rounds, state.catalog, state);
     const rows = [["锅次", "锅位/喷淋栏", "规格", "车数", "蒸煮分钟", "喷淋分钟", "进锅", "出锅", "进喷淋", "喷淋结束", "进喷雾间"]];
     for (const batch of batches) {
       rows.push([batch.id, batch.lane, batch.spec, batch.carts, batch.cook, batch.spray, fullStamp(batch.inPot), fullStamp(batch.outPot), fullStamp(batch.inSpray), fullStamp(batch.endSpray), fullStamp(batch.inRoom)]);

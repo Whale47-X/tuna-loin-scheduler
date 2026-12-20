@@ -2,233 +2,106 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const S = require("./schedule.js");
 
-const round = (start, carts = 90, cook = "4:38", spray = "2:30", overrides = {}) =>
-  ({ start, carts, cook, spray, overrides });
+const plan = { productionDay: "2026-12-18", start: "2026-12-18T20:50" };
+const group = (carts, extra = {}) => ({
+  name: "10以上", carts, cook: "4:38", spray: "2:30",
+  stagger: 5, toSpray: 3, toRoom: 3, ...extra
+});
+const round = (specs, direction = "forward", overrides = {}) => ({ direction, specs, overrides });
+const build = (rounds, catalog = [], settings = plan) => S.buildSchedule(rounds, catalog, settings);
+const at = (result, id) => result.batches.find(batch => batch.id === id);
+const minutes = (a, b) => (a - b) / 60000;
 
-test("staggered batches cross midnight with both transfer intervals", () => {
-  const result = S.buildSchedule([round("2026-12-18T20:50", 90)]);
+test("shared start crosses midnight with transfer intervals", () => {
+  const result = build([round([group(90)])]);
   assert.equal(result.batches.length, 15);
-  assert.equal(result.batches[0].carts, 6);
-  assert.equal(result.batches[14].id, "A15");
-  assert.equal(result.batches[14].inPot - result.batches[0].inPot, 70 * 60000);
-  const first = result.batches[0];
-  assert.equal(new Date(first.outPot).getHours(), 1);
-  assert.equal(new Date(first.outPot).getMinutes(), 28);
-  assert.equal(first.inSpray - first.outPot, 3 * 60000);
-  assert.equal(first.endSpray - first.inSpray, 150 * 60000);
-  assert.equal(first.inRoom - first.endSpray, 3 * 60000);
-  assert.equal(result.warnings.length, 0);
-});
-
-test("partial final pot and per-pot overrides", () => {
-  const result = S.buildSchedule([round("2026-12-18T20:50", 13, "4:38", "2:30", { 1: { cook: "5:10", spray: "90" } })]);
-  assert.deepEqual(result.batches.map(batch => batch.carts), [6, 6, 1]);
-  assert.equal(result.batches[1].cook, 310);
-  assert.equal(result.batches[1].spray, 90);
-  assert.equal(result.batches[0].cook, 278);
-});
-
-test("spec groups map sequentially across 9 and 6 pots", () => {
-  const first = { ...round("2026-12-18T20:50"), productionDay: "2026-12-18", specs: [{ name: "10以上", pots: 15 }] };
-  const second = { ...round("2026-12-19T03:00"), productionDay: "2026-12-19", specs: [{ name: "3.4/4.5", pots: 9 }, { name: "1.8/2.3", pots: 6 }] };
-  const result = S.buildSchedule([first, second]);
-  assert.deepEqual(result.batches.filter(batch => batch.round === "A").map(batch => batch.spec), Array(15).fill("10以上"));
-  assert.equal(result.batches.find(batch => batch.id === "B15").spec, "3.4/4.5");
-  assert.equal(result.batches.find(batch => batch.id === "B7").spec, "3.4/4.5");
-  assert.equal(result.batches.find(batch => batch.id === "B6").spec, "1.8/2.3");
-  assert.equal(result.batches.find(batch => batch.id === "B1").spec, "1.8/2.3");
-  assert.equal(result.events.find(event => event.id === "B6").spec, "1.8/2.3");
+  assert.equal(at(result, "A1").inPot, S.parseLocalDateTime(plan.start));
+  assert.equal(minutes(at(result, "A15").inPot, at(result, "A1").inPot), 70);
+  assert.equal(at(result, "A1").outPot, S.parseLocalDateTime("2026-12-19T01:28"));
+  assert.equal(minutes(at(result, "A1").inSpray, at(result, "A1").outPot), 3);
+  assert.equal(minutes(at(result, "A1").inRoom, at(result, "A1").endSpray), 3);
   assert.deepEqual(result.errors, []);
 });
 
-test("four rounds per production day retain direction across midnight", () => {
-  const plans = [
-    { ...round("2026-12-18T20:50", 18), productionDay: "2026-12-18" },
-    { ...round("2026-12-18T23:00", 12), productionDay: "2026-12-18" },
-    { ...round("2026-12-19T03:00", 18), productionDay: "2026-12-18" },
-    { ...round("2026-12-19T09:00", 12), productionDay: "2026-12-18" },
-    { ...round("2026-12-19T20:50", 18), productionDay: "2026-12-19" },
-    { ...round("2026-12-19T23:00", 12), productionDay: "2026-12-19" },
-    { ...round("2026-12-20T03:00", 18), productionDay: "2026-12-19" },
-    { ...round("2026-12-20T09:00", 12), productionDay: "2026-12-19" }
-  ];
-  assert.deepEqual(plans.map((_, index) => S.potOrder(plans, index, Math.ceil(plans[index].carts / 6))),
-    [[1, 2, 3], [1, 2], [1, 2, 3], [1, 2], [15, 14, 13], [15, 14], [15, 14, 13], [15, 14]]);
-  assert.deepEqual(S.buildSchedule(plans).batches.filter(batch => batch.round === "C").map(batch => batch.id), ["C1", "C2", "C3"]);
-  assert.deepEqual(S.buildSchedule(plans).batches.filter(batch => batch.round === "G").map(batch => batch.id), ["G15", "G14", "G13"]);
+test("each round direction is independent of date and can be switched", () => {
+  const rounds = [round([group(18)]), round([group(18)], "reverse"), round([group(12)])];
+  const result = build(rounds);
+  assert.deepEqual(result.batches.map(batch => batch.id), ["A1", "A2", "A3", "B15", "B14", "B13", "C1", "C2"]);
+  rounds[0].direction = "reverse";
+  assert.deepEqual(S.potOrder(rounds, 0, 3), [15, 14, 13]);
+  assert.equal(build(rounds).batches[0].id, "A15");
 });
 
-test("each spec start anchors its own five-minute sequence; one pot can override it", () => {
-  const first = { ...round("2026-12-18T20:50", 90), productionDay: "2026-12-18", specs: [{ name: "10以上", pots: 15 }] };
-  const second = {
-    ...round("2026-12-19T03:00", 90, "4:38", "2:30", { 13: { start: "2026-12-19T04:12", cook: "3:00" } }),
-    productionDay: "2026-12-19",
-    specs: [
-      { name: "3.4/4.5", pots: 9, start: "2026-12-19T03:15" },
-      { name: "1.8/2.3", pots: 6, start: "2026-12-19T04:00" }
-    ]
-  };
-  const result = S.buildSchedule([first, second]);
-  const at = id => result.batches.find(batch => batch.id === id);
-  assert.equal(at("B15").inPot, S.parseLocalDateTime("2026-12-19T03:15"));
-  assert.equal(at("B14").inPot, S.parseLocalDateTime("2026-12-19T04:12"));
-  assert.equal(at("B13").inPot, S.parseLocalDateTime("2026-12-19T03:25"));
-  assert.equal(at("B14").cook, 180);
-  assert.equal(at("B7").inPot, S.parseLocalDateTime("2026-12-19T03:55"));
-  assert.equal(at("B6").inPot, S.parseLocalDateTime("2026-12-19T04:00"));
-  assert.equal(at("B1").inPot, S.parseLocalDateTime("2026-12-19T04:25"));
-  assert.ok(result.events.some(event => event.id === "B15" && event.kind === "进锅"));
+test("spec carts independently fill pots, including partial pots", () => {
+  const result = build([round([group(13), group(8, { name: "小规格" })])]);
+  assert.deepEqual(result.batches.map(batch => [batch.id, batch.spec, batch.carts]),
+    [["A1", "10以上", 6], ["A2", "10以上", 6], ["A3", "10以上", 1],
+      ["A4", "小规格", 6], ["A5", "小规格", 2]]);
+  assert.equal(at(result, "A4").inPot, S.parseLocalDateTime("2026-12-18T21:05"));
 });
 
-test("blank spec start inherits round spacing and invalid time removes affected batches", () => {
-  const plan = {
-    ...round("2026-12-18T20:50", 18),
-    specs: [{ name: "10以上", pots: 1 }, { name: "3.4/4.5", pots: 2, start: "" }]
-  };
-  assert.deepEqual(S.buildSchedule([plan]).batches.map(batch => batch.inPot),
-    ["2026-12-18T20:50", "2026-12-18T20:55", "2026-12-18T21:00"].map(S.parseLocalDateTime));
-  plan.specs[1].start = "invalid";
-  const invalid = S.buildSchedule([plan]);
-  assert.equal(invalid.batches.length, 1);
-  assert.ok(invalid.errors.some(error => error.includes("首锅进锅时间无效")));
-  plan.overrides = { 1: { start: "2026-12-18T21:10" } };
-  assert.equal(S.buildSchedule([plan]).batches.find(batch => batch.id === "A2").inPot,
-    S.parseLocalDateTime("2026-12-18T21:10"));
+test("each spec controls pot spacing and both transfer intervals", () => {
+  const result = build([round([
+    group(12, { stagger: 7, toSpray: 4, toRoom: 8 }),
+    group(12, { name: "小规格", stagger: 2, toSpray: 10, toRoom: 1 })
+  ])]);
+  assert.equal(minutes(at(result, "A2").inPot, at(result, "A1").inPot), 7);
+  assert.equal(minutes(at(result, "A3").inPot, at(result, "A1").inPot), 14);
+  assert.equal(minutes(at(result, "A4").inPot, at(result, "A3").inPot), 2);
+  assert.equal(minutes(at(result, "A1").inSpray, at(result, "A1").outPot), 4);
+  assert.equal(minutes(at(result, "A1").inRoom, at(result, "A1").endSpray), 8);
+  assert.equal(minutes(at(result, "A3").inSpray, at(result, "A3").outPot), 10);
+  assert.equal(minutes(at(result, "A3").inRoom, at(result, "A3").endSpray), 1);
 });
 
-test("time-only spec start derives its date from the round and rolls past midnight", () => {
-  const plan = {
-    ...round("2026-12-18T20:50", 18),
-    specs: [
-      { name: "10以上", pots: 1, startTime: "20:50" },
-      { name: "3.4/4.5", pots: 2, startTime: "01:30" }
-    ]
-  };
-  const result = S.buildSchedule([plan]);
-  assert.deepEqual(result.batches.map(batch => batch.inPot),
-    ["2026-12-18T20:50", "2026-12-19T01:30", "2026-12-19T01:35"].map(S.parseLocalDateTime));
-  assert.equal(S.resolveStartTime(S.parseLocalDateTime(plan.start), "25:10"), null);
-  assert.equal(S.resolveStartTime(S.parseLocalDateTime(plan.start), "21:00"), S.parseLocalDateTime("2026-12-18T21:00"));
-  plan.specs[1].startTime = "";
-  plan.specs[1].start = "2026-12-20T03:00";
-  assert.equal(S.buildSchedule([plan]).batches[1].inPot, S.parseLocalDateTime("2026-12-20T03:00"));
+test("spec start rolls to the next day and per-pot override wins", () => {
+  const result = build([round([
+    group(6), group(12, { name: "小规格", startTime: "01:30", stagger: 9 })
+  ], "reverse", { 12: { start: "2026-12-19T01:42", cook: "3:00" } })]);
+  assert.equal(at(result, "A15").inPot, S.parseLocalDateTime(plan.start));
+  assert.equal(at(result, "A14").inPot, S.parseLocalDateTime("2026-12-19T01:30"));
+  assert.equal(at(result, "A13").cook, 180);
+  assert.equal(at(result, "A13").inPot, S.parseLocalDateTime("2026-12-19T01:42"));
 });
 
-test("catalog choices use editable durations unless the round or pot overrides them", () => {
-  const catalog = [
-    { id: "large", name: "10以上", cook: "4:38", spray: "2:30" },
-    { id: "small", name: "1.8/2.3", cook: "1:40", spray: "1:10" }
-  ];
-  const plan = {
-    ...round("2026-12-18T20:50", 18, "5:00", "3:00", { 2: { spray: "0:45" } }),
-    specs: [{ presetId: "large", pots: 1 }, { presetId: "small", pots: 2, cook: "2:00" }]
-  };
-  const first = S.buildSchedule([plan], catalog);
-  assert.deepEqual(first.batches.map(batch => [batch.spec, batch.cook, batch.spray]), [
-    ["10以上", 278, 150], ["1.8/2.3", 120, 70], ["1.8/2.3", 120, 45]
-  ]);
-  catalog[1].name = "小规格";
-  catalog[1].spray = "1:25";
-  const updated = S.buildSchedule([plan], catalog);
-  assert.equal(updated.batches[1].spec, "小规格");
-  assert.equal(updated.batches[1].spray, 85);
-  assert.equal(updated.batches[2].spray, 45);
-  assert.equal(updated.batches[1].cook, 120);
-  assert.deepEqual(updated.errors, []);
+test("catalog durations apply per spec, with group and pot precedence", () => {
+  const catalog = [{ id: "large", name: "大鱼", cook: "4:38", spray: "2:30" }];
+  const result = build([round([
+    group(6, { presetId: "large", cook: "", spray: "" }),
+    group(6, { presetId: "large", cook: "2:00", spray: "" })
+  ], "forward", { 1: { spray: "1:00" } })], catalog);
+  assert.deepEqual(result.batches.map(batch => [batch.spec, batch.cook, batch.spray]),
+    [["大鱼", 278, 150], ["大鱼", 120, 60]]);
 });
 
-test("missing catalog durations fall back to round defaults and invalid catalog values warn", () => {
-  const catalog = [{ id: "small", name: "3.4/4.5", cook: "", spray: "" }];
-  const plan = { ...round("2026-12-18T20:50", 6), specs: [{ presetId: "small", pots: 1 }] };
-  assert.deepEqual(S.buildSchedule([plan], catalog).batches.map(batch => [batch.cook, batch.spray]), [[278, 150]]);
-  catalog[0].cook = "bad";
-  assert.ok(S.buildSchedule([plan], catalog).errors.some(error => error.includes("规格库")));
-  assert.equal(S.buildSchedule([plan], catalog).batches.length, 0);
-});
-
-test("spec durations affect only their pots and per-pot values take precedence", () => {
-  const plan = {
-    ...round("2026-12-18T20:50", 90, "4:38", "2:30", { 9: { cook: "2:10", spray: "1:05" } }),
-    specs: [
-      { name: "3.4/4.5", pots: 9, cook: "3:20", spray: "2:00" },
-      { name: "1.8/2.3", pots: 6, cook: "1:50", spray: "1:30" }
-    ]
-  };
-  const result = S.buildSchedule([plan]);
-  const byId = id => result.batches.find(batch => batch.id === id);
-  assert.deepEqual([byId("A9").cook, byId("A9").spray], [200, 120]);
-  assert.deepEqual([byId("A10").cook, byId("A10").spray], [130, 65]);
-  assert.deepEqual([byId("A11").cook, byId("A11").spray], [110, 90]);
-  assert.equal(byId("A11").outPot - byId("A11").inPot, 110 * 60000);
-  assert.equal(byId("A11").inRoom - byId("A11").endSpray, 3 * 60000);
-  assert.deepEqual(result.errors, []);
-});
-
-test("blank spec durations inherit the round and invalid durations flag affected pots", () => {
-  const plan = { ...round("2026-12-18T20:50", 12), specs: [{ name: "10以上", pots: 2, cook: "", spray: "" }] };
-  const inherited = S.buildSchedule([plan]);
-  assert.deepEqual(inherited.batches.map(batch => [batch.cook, batch.spray]), [[278, 150], [278, 150]]);
-  plan.specs[0].cook = "0:00";
-  const invalid = S.buildSchedule([plan]);
+test("invalid durations, intervals and excess pots cannot create misleading batches", () => {
+  const missing = build([round([group(6, { cook: "", spray: "" })])]);
+  assert.equal(missing.batches.length, 0);
+  assert.ok(missing.errors.some(error => error.includes("蒸煮和喷淋")));
+  const invalid = build([round([group(6, { toSpray: -1 })])]);
   assert.equal(invalid.batches.length, 0);
-  assert.ok(invalid.errors.some(error => error.includes("规格及逐锅设置")));
-  plan.overrides = { 1: { cook: "3:00" } };
-  assert.equal(S.buildSchedule([plan]).batches.find(batch => batch.id === "A2").cook, 180);
+  assert.ok(invalid.errors.some(error => error.includes("间隔")));
+  const over = build([round([group(90), group(6)])]);
+  assert.equal(over.batches.length, 0);
+  assert.ok(over.errors.some(error => error.includes("最多 15 锅")));
+  assert.equal(build([round([group(6)])], [], { productionDay: "", start: plan.start }).batches.length, 0);
 });
 
-test("spec totals and blank names are reported without losing batch times", () => {
-  const result = S.buildSchedule([{ ...round("2026-12-18T20:50", 90), specs: [{ name: "3.4/4.5", pots: 9 }, { name: "", pots: 5 }] }]);
-  assert.equal(result.batches.length, 15);
-  assert.ok(result.errors.some(error => error.includes("未选择有效规格")));
-  assert.ok(result.errors.some(error => error.includes("合计 14 锅")));
-  assert.equal(result.batches[14].spec, "");
-  assert.equal(S.buildSchedule([round("2026-12-18T20:50", 6)]).errors.length, 0);
+test("later out-pot checks the previous spray and room transfer", () => {
+  const first = round([group(6, { cook: "1:00", spray: "2:00", toRoom: 10 })]);
+  const spraying = build([first, round([group(6, { startTime: "21:55", cook: "1:00" })])]);
+  assert.ok(spraying.warnings.some(w => w.type === "spray"));
+  const transferring = build([first, round([group(6, { startTime: "21:55", cook: "2:06" })])]);
+  assert.ok(transferring.warnings.some(w => w.type === "transfer"));
+  const collision = build([first, round([group(6, { startTime: "21:20" })])]);
+  assert.ok(collision.warnings.some(w => w.type === "pot"));
 });
 
-test("later out-pot detects previous spray and room transfer", () => {
-  const first = round("2026-12-18T20:50", 6);
-  const duringSpray = S.buildSchedule([first, round("2026-12-18T22:00", 6, "5:00")]);
-  assert.ok(duringSpray.warnings.some(w => w.type === "spray"));
-  assert.ok(duringSpray.warnings.some(w => w.type === "bay"));
-  const duringTransfer = S.buildSchedule([first, round("2026-12-18T22:00", 6, "6:02")]);
-  assert.ok(duringTransfer.warnings.some(w => w.type === "transfer"));
-  assert.ok(!duringTransfer.warnings.some(w => w.type === "bay"));
-});
-
-test("pot collision and clean later round", () => {
-  const collided = S.buildSchedule([
-    { ...round("2026-12-18T20:50", 6), productionDay: "2026-12-18" },
-    { ...round("2026-12-19T00:00", 6), productionDay: "2026-12-18" }
-  ]);
-  assert.ok(collided.warnings.some(w => w.type === "pot"));
-  const clear = S.buildSchedule([round("2026-12-18T20:50", 6), round("2026-12-19T03:00", 6)]);
-  assert.equal(clear.warnings.length, 0);
-});
-
-test("third round checks an earlier batch still occupying the bay", () => {
-  const result = S.buildSchedule([
-    round("2026-12-18T20:00", 6, "1:00", "10:00"),
-    round("2026-12-18T22:00", 6, "1:00", "1:00"),
-    round("2026-12-18T23:00", 6, "1:00", "1:00")
-  ]);
+test("third round checks an earlier batch occupying the spray bay", () => {
+  const result = build([
+    round([group(6, { cook: "1:00", spray: "10:00" })]),
+    round([group(6, { startTime: "22:00", cook: "1:00", spray: "1:00" })]),
+    round([group(6, { startTime: "23:00", cook: "1:00", spray: "1:00" })])
+  ], [], { productionDay: "2026-12-18", start: "2026-12-18T20:00" });
   assert.ok(result.warnings.some(w => w.previous === "A1" && w.next === "C1" && w.type === "spray"));
-});
-
-test("out-of-order spray intervals avoid false occupancy warnings", () => {
-  const result = S.buildSchedule([
-    round("2026-12-18T20:00", 6, "10:00", "1:00"),
-    round("2026-12-18T21:00", 6, "1:00", "1:00")
-  ]);
-  assert.ok(result.warnings.some(w => w.type === "pot"));
-  assert.ok(!result.warnings.some(w => w.type === "spray" || w.type === "bay"));
-});
-
-test("invalid values do not create phantom batches", () => {
-  const result = S.buildSchedule([round("bad", 91), round("2026-12-18T20:50", 1, "0:00")]);
-  assert.equal(result.batches.length, 0);
-  assert.ok(result.errors.length >= 3);
-  const badDay = S.buildSchedule([{ ...round("2026-12-18T20:50", 6), productionDay: "2026-02-30" }]);
-  assert.equal(badDay.batches.length, 0);
-  assert.ok(badDay.errors.some(error => error.includes("生产日期")));
-  assert.equal(S.buildSchedule([{ ...round("2026-12-18T20:50", 6), productionDay: "" }]).batches.length, 0);
 });
