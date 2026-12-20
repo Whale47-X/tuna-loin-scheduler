@@ -69,6 +69,11 @@
     return Number.isInteger(minutes) && minutes >= 0 && minutes <= 1440 ? minutes : null;
   }
 
+  function mistMinutes(value) {
+    const text = String(value ?? "").trim();
+    return !text || /^0{1,3}(:00)?$/.test(text) ? 0 : parseDuration(text);
+  }
+
   function buildSchedule(rounds, catalog = [], plan = {}) {
     const batches = [];
     const errors = [];
@@ -83,6 +88,7 @@
       }
       if (item.cook && parseDuration(item.cook) === null) errors.push(`规格库：${item.name || index + 1} 的蒸煮时长无效。`);
       if (item.spray && parseDuration(item.spray) === null) errors.push(`规格库：${item.name || index + 1} 的喷淋时长无效。`);
+      if (mistMinutes(item.mist) === null) errors.push(`规格库：${item.name || index + 1} 的喷雾时长须为 0–24 小时，可填分钟或时:分。`);
       if (interval(item.stagger, STAGGER_MIN) === null) errors.push(`规格库：${item.name || index + 1} 的逐锅进锅间隔无效。`);
       if (interval(item.toSpray, TRANSFER_MIN) === null) errors.push(`规格库：${item.name || index + 1} 的出锅到喷淋间隔无效。`);
     });
@@ -145,6 +151,8 @@
       for (let index = 0; index < planned.length; index++) {
         const item = planned[index];
         const { group, preset } = item;
+        const mist = mistMinutes(preset?.mist);
+        if (mist === null) continue;
         const lane = order[index];
         const override = round.overrides?.[lane - 1] || {};
         const cook = parseDuration(override.cook || group.cook || preset?.cook || round.cook);
@@ -172,11 +180,13 @@
           spec: item.label,
           cook,
           spray,
+          mist,
           inPot,
           outPot,
           inSpray,
           endSpray,
-          inRoom
+          inRoom,
+          readyAt: addMinutes(inRoom, mist)
         });
       }
       const roundBatches = batches.filter(batch => batch.roundIndex === roundIndex);
@@ -216,7 +226,8 @@
       { time: batch.outPot, id: batch.id, lane: batch.lane, kind: "出锅", tone: "cook", carts: batch.carts, spec: batch.spec },
       { time: batch.inSpray, id: batch.id, lane: batch.lane, kind: "进喷淋", tone: "spray", carts: batch.carts, spec: batch.spec },
       { time: batch.endSpray, id: batch.id, lane: batch.lane, kind: "喷淋结束", tone: "spray", carts: batch.carts, spec: batch.spec },
-      { time: batch.inRoom, id: batch.id, lane: batch.lane, kind: "进喷雾间", tone: "room", carts: batch.carts, spec: batch.spec }
+      { time: batch.inRoom, id: batch.id, lane: batch.lane, kind: batch.mist ? "开始喷雾" : "进喷雾间·待生产", tone: "room", carts: batch.carts, spec: batch.spec },
+      ...(batch.mist ? [{ time: batch.readyAt, id: batch.id, lane: batch.lane, kind: "喷雾结束·待生产", tone: "room", carts: batch.carts, spec: batch.spec }] : [])
     ]).sort((a, b) => a.time - b.time || a.lane - b.lane);
     return { batches, warnings, events, errors };
   }
@@ -227,7 +238,8 @@
     if (time < batch.inSpray) return "去喷淋栏";
     if (time < batch.endSpray) return "喷淋中";
     if (time < batch.inRoom) return "去喷雾间";
-    return "已进喷雾间";
+    if (time < batch.readyAt) return "喷雾中";
+    return "已转待生产";
   }
 
   const api = { POTS, CARTS_PER_POT, STAGGER_MIN, TRANSFER_MIN, parseDuration, durationText, parseLocalDateTime, resolveStartTime, roundName, potOrder, buildSchedule, statusAt };

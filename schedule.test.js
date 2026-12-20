@@ -138,3 +138,84 @@ test("third round checks an earlier batch occupying the spray bay", () => {
   ], [], { productionDay: "2026-12-18", start: "2026-12-18T20:00" });
   assert.ok(result.warnings.some(w => w.previous === "A1" && w.next === "C1" && w.type === "spray"));
 });
+
+const P = require("./peeling.js");
+const dt = clock => S.parseLocalDateTime(`2026-12-19T${clock}`);
+const shifts = [{ start: "2026-12-19T07:00", end: "2026-12-19T12:00" },
+  { start: "2026-12-19T13:00", end: "2026-12-19T18:00" }];
+const peel = (supply, tasks, windows = shifts) => P.buildPeeling(
+  supply.map(([spec,carts,time]) => ({ spec,carts,inRoom:dt(time) })),
+  [["大",60],["中",36],["小",36]].map(([name,peelRate]) => ({id:name,name,peelRate})),
+  {windows,blocks:tasks.map(([presetId,carts])=>({presetId,carts}))});
+
+test("repeated specs draw from the same stock in manual order", () => {
+  const result = peel([["大",90,"06:30"],["小",30,"07:45"],["中",60,"08:55"]],
+    [["大",90],["小",15],["中",60],["小",15]]);
+  assert.deepEqual(result.blocks.map(b=>b.end), ["08:30","08:55","10:35","11:00"].map(dt));
+  assert.equal(P.stockAt(result,dt("09:05")).get("小"),15);
+  assert.equal(result.parts.some(p=>p.kind==="wait"),false);
+});
+
+test("lunch pauses work and waiting while arrivals continue", () => {
+  const result = peel([["大",40,"11:40"],["中",6,"12:30"]],[["大",40],["中",6]]);
+  assert.equal(result.blocks[0].start,dt("11:40"));
+  assert.equal(result.blocks[0].end,dt("13:20"));
+  assert.deepEqual([...P.stockAt(result,dt("12:45"))],[["大",20],["中",6]]);
+  assert.equal(result.blocks[1].end,dt("13:30"));
+  const waiting = peel([["小",3,"12:20"]],[["小",3]]);
+  assert.equal(waiting.parts[0].end,dt("12:00"));
+  assert.equal(waiting.blocks[0].start,dt("13:00"));
+});
+
+test("a shortage pauses the line even when other fish are available", () => {
+  const result = peel([["大",6,"07:00"],["小",6,"07:05"],["大",6,"07:20"]],[["大",12],["小",7],["大",1]]);
+  const wait = result.parts.find(p=>p.kind==="wait");
+  assert.deepEqual([wait.start,wait.end],[dt("07:06"),dt("07:20")]);
+  assert.equal(P.stockAt(result,dt("07:15")).get("小"),6);
+  assert.equal(result.blocks[0].end,dt("07:26"));
+  assert.equal(result.blocks[1].done,6);
+  assert.equal(result.blocks[2].start,null);
+  assert.ok(result.errors.length);
+});
+
+test("invalid shifts and missing speeds are flagged", () => {
+  assert.ok(peel([],[],[shifts[0], shifts[0]]).invalid);
+  assert.ok(P.buildPeeling([], [{id:"x",name:"x",peelRate:0}],{windows:shifts,blocks:[{presetId:"x",carts:2}]}).invalid);
+});
+
+test("current stock coverage excludes later deliveries even if the line keeps running", () => {
+  const result = peel([["大",30,"06:00"],["大",30,"07:20"]],[["大",60]]);
+  assert.equal(P.coverageAt(result,dt("07:10")),dt("07:30"));
+  assert.equal(P.coverageAt(result,dt("07:20")),dt("08:00"));
+  assert.equal(P.coverageAt(result,dt("08:00")),null);
+  const lunch = peel([["大",60,"11:30"]],[["大",60]]);
+  assert.equal(P.coverageAt(lunch,dt("12:05")),dt("13:30"));
+});
+
+test("mist delays peeling without extending spray bay occupancy", () => {
+  const catalog = [{id:"a",name:"大",cook:"1:00",spray:"1:00",mist:"0:30",peelRate:60}];
+  const settings = {productionDay:"2026-12-19",start:"2026-12-19T04:54"};
+  const r = round([{presetId:"a",carts:6}]);
+  const schedule = build([r,round([{presetId:"a",carts:6,startTime:"06:05"}])],catalog,settings);
+  const b = schedule.batches[0];
+  assert.equal(b.inRoom,dt("07:00"));
+  assert.equal(b.readyAt,dt("07:30"));
+  assert.equal(S.statusAt(b,dt("07:29")),"喷雾中");
+  assert.equal(S.statusAt(b,dt("07:30")),"已转待生产");
+  assert.deepEqual(schedule.warnings,[]);
+  const result = P.buildPeeling(schedule.batches,catalog,{windows:shifts,blocks:[{presetId:"a",carts:6}]});
+  assert.equal(P.stockAt(result,dt("07:29")).size,0);
+  assert.equal(P.stockAt(result,dt("07:30")).get("大"),6);
+  assert.equal(result.parts[0].kind,"wait");
+  assert.equal(result.blocks[0].end,dt("07:36"));
+});
+
+test("mist accepts minutes and old presets; invalid durations cannot release stock", () => {
+  const run = mist => build([round([{presetId:"a",carts:6}])],[{id:"a",name:"大",cook:"1:00",spray:"1:00",mist}]);
+  for (const value of [undefined,"","0","0:00",30,"0:30"]) {
+    const [b] = run(value).batches;
+    assert.equal(minutes(b.readyAt,b.inRoom),value===30 || value==="0:30"?30:0);
+  }
+  assert.equal(run("1:60").batches.length,0);
+  assert.match(run("-1").errors[0],/喷雾/);
+});
