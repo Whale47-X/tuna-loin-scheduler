@@ -26,13 +26,13 @@
 
     <div class="workspace">
       <section class="panel plan-panel">
-        <div class="section-heading"><div><p class="eyebrow">01 / 计划输入</p><h2>轮次设置</h2></div><button type="button" class="button primary" id="add-round">＋ 添加轮次</button></div>
+        <div class="section-heading"><div><p class="eyebrow">01 / 计划输入</p><h2>轮次设置</h2></div><div class="plan-actions"><button type="button" class="button direction-toggle" id="direction-toggle" aria-label="切换排锅方向">排锅 1→15</button><button type="button" class="button primary" id="add-round">＋ 添加轮次</button></div></div>
         <div class="plan-basics">
-          <div class="field"><label for="production-day">生产日期</label><input id="production-day" type="date"></div>
+          <div class="field"><label for="production-day">蒸煮日期</label><input id="production-day" type="date"></div>
           <div class="field"><label for="plan-start">首轮首锅进锅时间</label><input id="plan-start" type="time"></div>
         </div>
         <div id="rounds"></div>
-        <p class="hint">每轮独立选择排锅方向。规格按顺序分配锅位，每规格车数独立计算，最后一锅可少于 6 车。规格首锅只填时:分，早于预计时间按次日计算；逐锅时间仍可单独调整。</p>
+        <p class="hint">排锅方向适用于本计划所有轮次。各规格按顺序占用锅位，车数均分到指定锅数，每锅 1–6 车。规格首锅只填时:分，逐锅时间可在“逐锅更改”中调整。</p>
       </section>
 
       <aside class="panel watch-panel">
@@ -49,7 +49,7 @@
     <section class="panel catalog-panel">
       <div class="section-heading"><div><p class="eyebrow">规格资料</p><h2>规格时长库</h2></div><button type="button" class="button primary" id="add-preset">＋ 添加规格</button></div>
       <div id="catalog"></div>
-      <p class="hint">规格时长留空时请在轮次规格行填写；已在轮次或逐锅单独设置的时长优先。请按实际工艺填写和核对。</p>
+      <p class="hint">逐锅进锅间隔与出锅到喷淋间隔按规格库默认值计算；轮次中的高级覆盖与逐锅时长仍可在“逐锅更改”里设置。</p>
     </section>
 
     <section class="panel alert-panel">

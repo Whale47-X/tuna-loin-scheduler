@@ -23,20 +23,20 @@ test("shared start crosses midnight with transfer intervals", () => {
   assert.deepEqual(result.errors, []);
 });
 
-test("each round direction is independent of date and can be switched", () => {
+test("one direction applies to every round independently of date", () => {
   const rounds = [round([group(18)]), round([group(18)], "reverse"), round([group(12)])];
-  const result = build(rounds);
-  assert.deepEqual(result.batches.map(batch => batch.id), ["A1", "A2", "A3", "B15", "B14", "B13", "C1", "C2"]);
-  rounds[0].direction = "reverse";
-  assert.deepEqual(S.potOrder(rounds, 0, 3), [15, 14, 13]);
-  assert.equal(build(rounds).batches[0].id, "A15");
+  const forward = build(rounds, [], { ...plan, direction: "forward" });
+  assert.deepEqual(forward.batches.map(batch => batch.id), ["A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2"]);
+  const reverse = build(rounds, [], { ...plan, direction: "reverse" });
+  assert.deepEqual(reverse.batches.map(batch => batch.id), ["A15", "A14", "A13", "B15", "B14", "B13", "C15", "C14"]);
+  assert.deepEqual(S.potOrder([{ direction: "reverse" }], 0, 3), [15, 14, 13]);
 });
 
 test("spec carts independently fill pots, including partial pots", () => {
   const result = build([round([group(13), group(8, { name: "小规格" })])]);
   assert.deepEqual(result.batches.map(batch => [batch.id, batch.spec, batch.carts]),
-    [["A1", "10以上", 6], ["A2", "10以上", 6], ["A3", "10以上", 1],
-      ["A4", "小规格", 6], ["A5", "小规格", 2]]);
+    [["A1", "10以上", 5], ["A2", "10以上", 4], ["A3", "10以上", 4],
+      ["A4", "小规格", 4], ["A5", "小规格", 4]]);
   assert.equal(at(result, "A4").inPot, S.parseLocalDateTime("2026-12-18T21:05"));
 });
 
@@ -64,6 +64,11 @@ test("spec start rolls to the next day and per-pot override wins", () => {
   assert.equal(at(result, "A13").inPot, S.parseLocalDateTime("2026-12-19T01:42"));
 });
 
+test("first spec time uses the cooking date even when earlier than plan start", () => {
+  const result = build([round([group(6, { startTime: "19:00" })])]);
+  assert.equal(at(result, "A1").inPot, S.parseLocalDateTime("2026-12-18T19:00"));
+});
+
 test("catalog durations apply per spec, with group and pot precedence", () => {
   const catalog = [{ id: "large", name: "大鱼", cook: "4:38", spray: "2:30" }];
   const result = build([round([
@@ -72,6 +77,34 @@ test("catalog durations apply per spec, with group and pot precedence", () => {
   ], "forward", { 1: { spray: "1:00" } })], catalog);
   assert.deepEqual(result.batches.map(batch => [batch.spec, batch.cook, batch.spray]),
     [["大鱼", 278, 150], ["大鱼", 120, 60]]);
+});
+
+test("catalog intervals apply per spec and group overrides take precedence", () => {
+  const catalog = [
+    { id: "large", name: "大鱼", cook: "4:38", spray: "2:30", stagger: 7, toSpray: 4 },
+    { id: "small", name: "小鱼", cook: "2:00", spray: "1:00", stagger: 2, toSpray: 8 }
+  ];
+  const result = build([round([
+    { presetId: "large", pots: 2, carts: 8, toRoom: 3 },
+    { presetId: "small", pots: 2, carts: 9, stagger: 3, toSpray: 10, toRoom: 3 }
+  ])], catalog);
+  assert.deepEqual(result.batches.map(batch => batch.carts), [4, 4, 5, 4]);
+  assert.equal(minutes(at(result, "A2").inPot, at(result, "A1").inPot), 7);
+  assert.equal(minutes(at(result, "A4").inPot, at(result, "A3").inPot), 3);
+  assert.equal(minutes(at(result, "A1").inSpray, at(result, "A1").outPot), 4);
+  assert.equal(minutes(at(result, "A3").inSpray, at(result, "A3").outPot), 10);
+  assert.deepEqual(result.errors, []);
+});
+
+test("explicit pot count enforces one to six carts per pot", () => {
+  const valid = build([round([group(9, { pots: 3 })])]);
+  assert.deepEqual(valid.batches.map(batch => batch.carts), [3, 3, 3]);
+  const tooFew = build([round([group(2, { pots: 3 })])]);
+  assert.equal(tooFew.batches.length, 0);
+  assert.ok(tooFew.errors.some(error => error.includes("每锅 1–6 车")));
+  const tooMany = build([round([group(13, { pots: 2 })])]);
+  assert.equal(tooMany.batches.length, 0);
+  assert.ok(tooMany.errors.some(error => error.includes("每锅 1–6 车")));
 });
 
 test("invalid durations, intervals and excess pots cannot create misleading batches", () => {

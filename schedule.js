@@ -75,7 +75,7 @@
     const planStart = parseLocalDateTime(plan.start ?? rounds[0]?.start);
     const day = plan.productionDay ?? rounds[0]?.productionDay ?? rounds[0]?.start?.slice(0, 10);
     if (planStart === null) errors.push("计划：请选择有效的首锅进锅日期和时间。");
-    if (productionDay(day) === null) errors.push("计划：请选择有效的生产日期。");
+    if (productionDay(day) === null) errors.push("计划：请选择有效的蒸煮日期。");
     catalog.forEach((item, index) => {
       if (!String(item.name ?? "").trim()) errors.push(`规格库：第 ${index + 1} 个规格名称不能为空。`);
       if (catalog.some((other, otherIndex) => otherIndex < index && String(other.name ?? "").trim() === String(item.name ?? "").trim())) {
@@ -83,6 +83,8 @@
       }
       if (item.cook && parseDuration(item.cook) === null) errors.push(`规格库：${item.name || index + 1} 的蒸煮时长无效。`);
       if (item.spray && parseDuration(item.spray) === null) errors.push(`规格库：${item.name || index + 1} 的喷淋时长无效。`);
+      if (interval(item.stagger, STAGGER_MIN) === null) errors.push(`规格库：${item.name || index + 1} 的逐锅进锅间隔无效。`);
+      if (interval(item.toSpray, TRANSFER_MIN) === null) errors.push(`规格库：${item.name || index + 1} 的出锅到喷淋间隔无效。`);
     });
     let nextRoundStart = planStart;
     rounds.forEach((round, roundIndex) => {
@@ -92,7 +94,8 @@
         errors.push(`${name}轮：请添加鱼的规格。`);
         return;
       }
-      if (round.direction !== "forward" && round.direction !== "reverse") {
+      const direction = plan.direction ?? round.direction;
+      if (direction !== "forward" && direction !== "reverse") {
         errors.push(`${name}轮：请选择排锅方向。`);
         return;
       }
@@ -102,26 +105,32 @@
         const preset = group.presetId ? catalog.find(item => item.id === group.presetId) : null;
         const label = String(group.presetId ? preset?.name ?? "" : group.name ?? "").trim();
         const carts = Number(group.carts);
-        const count = Number.isInteger(carts) && carts >= 1 && carts <= 90 ? Math.ceil(carts / CARTS_PER_POT) : 0;
-        const stagger = interval(group.stagger, STAGGER_MIN);
-        const toSpray = interval(group.toSpray, TRANSFER_MIN);
+        const pots = group.pots === undefined ? Math.ceil(carts / CARTS_PER_POT) : Number(group.pots);
+        const count = Number.isInteger(pots) && pots >= 1 && pots <= POTS ? pots : 0;
+        const stagger = interval(group.stagger, interval(preset?.stagger, STAGGER_MIN));
+        const toSpray = interval(group.toSpray, interval(preset?.toSpray, TRANSFER_MIN));
         const toRoom = interval(group.toRoom, TRANSFER_MIN);
         if (!label) errors.push(`${name}轮：第 ${groupIndex + 1} 个规格未选择有效规格。`);
         if (group.presetId && !preset) errors.push(`${name}轮：第 ${groupIndex + 1} 个规格已不在规格库中。`);
-        if (!count) errors.push(`${name}轮：第 ${groupIndex + 1} 个规格的车数须为 1–90。`);
+        if (!count) errors.push(`${name}轮：第 ${groupIndex + 1} 个规格的锅数须为 1–15。`);
+        if (!Number.isInteger(carts) || carts < count || carts > count * CARTS_PER_POT) {
+          errors.push(`${name}轮：第 ${groupIndex + 1} 个规格的车数须在 ${count}–${count * CARTS_PER_POT} 之间，每锅 1–6 车。`);
+        }
         if (stagger === null || toSpray === null || toRoom === null) {
           errors.push(`${name}轮：第 ${groupIndex + 1} 个规格的间隔须为 0–1440 分钟。`);
         }
         const groupStart = group.startTime
           ? roundIndex === 0 && groupIndex === 0
-            ? resolveStartTime(expected, group.startTime)
+            ? parseLocalDateTime(`${day}T${group.startTime}`)
             : nearestStartTime(expected, group.startTime)
           : group.start ? parseLocalDateTime(group.start) : expected;
         if (groupStart === null) errors.push(`${name}轮：第 ${groupIndex + 1} 个规格的首锅进锅时间无效。`);
-        if (!count || stagger === null || toSpray === null || toRoom === null || groupStart === null) return;
+        if (!count || !Number.isInteger(carts) || carts < count || carts > count * CARTS_PER_POT || stagger === null || toSpray === null || toRoom === null || groupStart === null) return;
+        const baseCarts = Math.floor(carts / count);
+        const extraCarts = carts % count;
         for (let index = 0; index < count; index++) {
           planned.push({
-            group, preset, label, carts: Math.min(CARTS_PER_POT, carts - index * CARTS_PER_POT),
+            group, preset, label, carts: baseCarts + (index < extraCarts ? 1 : 0),
             inPot: addMinutes(groupStart, index * stagger), toSpray, toRoom
           });
         }
@@ -131,7 +140,7 @@
         errors.push(`${name}轮：规格合计 ${planned.length} 锅，最多 15 锅。`);
         return;
       }
-      const order = potOrder(rounds, roundIndex, planned.length);
+      const order = potOrder([{ direction }], 0, planned.length);
       if (planStart === null || productionDay(day) === null) return;
       for (let index = 0; index < planned.length; index++) {
         const item = planned[index];
