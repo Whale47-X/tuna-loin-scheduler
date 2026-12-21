@@ -219,3 +219,84 @@ test("mist accepts minutes and old presets; invalid durations cannot release sto
   assert.equal(run("1:60").batches.length,0);
   assert.match(run("-1").errors[0],/喷雾/);
 });
+
+test("material rounds half carts up before calculating pots and total peeling time", () => {
+  const catalog = [{id:"a",name:"10以上",kgPerCart:330,peelRate:60},{id:"b",name:"1.8/2.3",kgPerCart:295,peelRate:36}];
+  const plan = S.materialPlan([{presetId:"a",tons:"2.145"},{presetId:"b",tons:"4.425"},{presetId:"",tons:""}],catalog);
+  assert.deepEqual(plan.issues,[]);
+  assert.equal(plan.results[0].carts,7);
+  assert.equal(plan.results[1].carts,15);
+  assert.equal(plan.totals.pots,4);
+  assert.equal(plan.totals.carts,22);
+  assert.ok(Math.abs(plan.totals.hours-32/60)<1e-10);
+});
+
+test("missing speed leaves quantities available but suppresses incomplete time totals", () => {
+  const plan = S.materialPlan([{presetId:"a",tons:29.7},{presetId:"b",tons:3.1}],
+    [{id:"a",name:"10以上",kgPerCart:330,peelRate:60},{id:"b",name:"9/10",kgPerCart:310}]);
+  assert.equal(plan.results[0].hours,1.5);
+  assert.equal(plan.totals.carts,100);
+  assert.equal(plan.totals.hours,null);
+  assert.match(plan.issues[0],/去皮速度/);
+  const missing = S.materialPlan([{presetId:"x",tons:"1"}],[]);
+  assert.equal(missing.totals.pots,null);
+  assert.equal(missing.totals.tons,1);
+});
+
+test("material inputs preserve each column's basis across changes to the shared catalog", () => {
+  const columns = [["carts",7],["pots",3],["hours",0.375]].map(([basis,value])=>({presetId:"a",basis,value}));
+  const run = peelRate => S.materialPlan(columns,[{id:"a",name:"10以上",kgPerCart:330,peelRate}]);
+  const plan = run(60);
+  assert.deepEqual(plan.results,[
+    {tons:2.31,carts:7,pots:1,hours:7/60},
+    {tons:5.94,carts:18,pots:3,hours:0.3},
+    {tons:7.59,carts:23,pots:4,hours:0.375}
+  ]);
+  assert.equal(plan.totals.carts,48);
+  assert.deepEqual(run(40).results.map(r=>r.carts),[7,18,15]);
+  assert.equal(run("").totals.carts,null);
+  assert.equal(run("").results[2].hours,0.375);
+});
+
+test("material rounds remainders at three carts and uses available space in the same spec", () => {
+  const catalog = [{id:"a",name:"10以上",kgPerCart:330,peelRate:60}];
+  const columns = [1,2,3,5,6,7,8,9,10,11,12].map(value=>({presetId:"a",basis:"carts",value}));
+  assert.deepEqual(S.materialPlan(columns,catalog).results.map(r=>r.pots),[0,0,1,1,1,1,1,2,2,2,2]);
+  const result = S.allocateMaterial(columns.slice(6,8),catalog,[[{presetId:"a",pots:3}]]);
+  assert.equal(result.pool.get("a").top,0);
+  assert.equal(result.plans[0].carts,18);
+  assert.equal(result.plans[0].hours,17/60);
+});
+
+test("top baskets fill the last carts of the same spec across rounds without changing cart count", () => {
+  const run = value=>S.allocateMaterial([{presetId:"a",basis:"carts",value}],
+    [{id:"a",name:"10以上",kgPerCart:330,peelRate:60}],
+    [[{presetId:"a",pots:14}],[{presetId:"a",pots:1}]]);
+  for (const [value,top] of [[90,[0,0]],[91,[4,12]],[92,[20,12]]]) {
+    const {plans} = run(value);
+    assert.deepEqual(plans.map(r=>r.carts),[84,6]);
+    assert.deepEqual(plans.map(r=>r.top),top);
+    assert.ok(Math.abs(plans[0].hours+plans[1].hours-value/60)<1e-10);
+  }
+  const small = run(8);
+  assert.equal(small.plans[0].top,12);
+  assert.equal(small.plans[0].short,20);
+  assert.equal(small.plans[0].hours,8/60);
+});
+
+test("four material rounds cap each spec and return released pots", () => {
+  const catalog = ["10以上","2.3/2.8","1.8/2.3","1.4以下"].map((name,i)=>({name,id:String(i),peelRate:[60,40,36,20][i],kgPerCart:300}));
+  const columns = [15,9,14,10].map((value,i)=>({presetId:String(i),basis:"pots",value}));
+  const g = (id,pots)=>({presetId:String(id),pots});
+  const rounds = [[g(0,15)],[g(1,9),g(2,10)],[g(2,9),g(3,7)],[g(3,3)]];
+  const run = ()=>S.allocateMaterial(columns,catalog,rounds);
+  const first = run();
+  assert.equal(first.remaining,0);
+  assert.deepEqual(first.plans.map(r=>r.pots),[15,15,15,3]);
+  assert.equal(first.plans[1].hours,2.35);
+  assert.equal(first.plans[2].groups[0].pots,8);
+  rounds.pop();
+  assert.equal(run().remaining,3);
+  columns[2].value=7;
+  assert.equal(run().plans[2].groups[0].pots,1);
+});

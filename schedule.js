@@ -3,6 +3,8 @@
 
   const POTS = 15;
   const CARTS_PER_POT = 6;
+  const BASKETS_PER_CART = 16;
+  const TOP_PER_CART = 2;
   const STAGGER_MIN = 5;
   const TRANSFER_MIN = 3;
   const MINUTE = 60000;
@@ -242,7 +244,103 @@
     return "已转待生产";
   }
 
-  const api = { POTS, CARTS_PER_POT, STAGGER_MIN, TRANSFER_MIN, parseDuration, durationText, parseLocalDateTime, resolveStartTime, roundName, potOrder, buildSchedule, statusAt };
+  function materialPlan(columns, catalog) {
+    const issues = [];
+    const results = columns.map(({ presetId, tons, basis = "tons", value = tons }, index) => {
+      const preset = catalog.find(p => p.id === presetId);
+      const n = Number(value);
+      const kg = Number(preset?.kgPerCart);
+      const speed = Number(preset?.peelRate);
+      const hasKg = Number.isFinite(kg) && kg > 0;
+      const hasSpeed = Number.isFinite(speed) && speed > 0;
+      const issue = text => issues.push(`第 ${index+1} 列${preset?.name ? `（${preset.name}）` : ""}：${text}`);
+      if (value === "" || value == null) return {empty:true};
+      if (!Number.isFinite(n) || n < 0) {
+        issue("请输入非负数。");
+        return {};
+      }
+      if ((basis === "carts" || basis === "pots") && !Number.isInteger(n)) {
+        issue("车数和锅数须为整数。");
+        return {};
+      }
+      if (!preset?.name?.trim()) issue("请选择规格。");
+      else {
+        if (!hasKg) issue("请在规格库设置单车重量。");
+        if (!hasSpeed && n > 0) issue("请在规格库设置去皮速度。");
+      }
+      if ((basis === "tons" && !hasKg) || (basis === "hours" && !hasSpeed && n > 0)) return {[basis]:n};
+      const raw = {tons:n * 1000 / kg, carts:n, pots:n * CARTS_PER_POT, hours:n ? n * speed : 0}[basis];
+      const carts = Math.round(Number(raw.toPrecision(15)));
+      if (!Number.isSafeInteger(carts)) {
+        issue("车数超出计算范围。");
+        return {};
+      }
+      const pots = Math.round(carts / CARTS_PER_POT);
+      const weight = basis === "tons" ? n : hasKg ? carts * kg / 1000 : null;
+      const hours = basis === "hours" ? n : !carts ? 0 : hasSpeed ? carts / speed : null;
+      return {tons:weight, carts, pots, hours};
+    });
+    const active = results.filter(r => !r.empty);
+    const totals = {};
+    for (const key of ["tons","carts","pots","hours"]) {
+      totals[key] = active.every(r => Number.isFinite(r[key])) ? active.reduce((n,r) => n+r[key],0) : null;
+    }
+    return {results, totals, issues};
+  }
+
+  function allocateMaterial(columns, catalog, rounds) {
+    const {results} = materialPlan(columns,catalog);
+    const pool = new Map();
+    let total = 0;
+    results.forEach((r,i) => {
+      const id = columns[i].presetId;
+      const preset = catalog.find(p=>p.id===id);
+      if (!preset?.name?.trim() || !r.carts) return;
+      if (!pool.has(id)) pool.set(id,{id,name:preset.name,rate:Number(preset.peelRate),pots:0,left:0,carts:0});
+      const item = pool.get(id);
+      item.pots += r.pots;
+      item.left += r.pots;
+      item.carts += r.carts;
+      total += r.pots;
+    });
+    pool.forEach(item=>{
+      const capacity = item.pots*CARTS_PER_POT;
+      item.top = Math.max(0,item.carts-capacity)*BASKETS_PER_CART;
+      item.short = Math.max(0,item.top-capacity*TOP_PER_CART);
+      item.carts = Math.min(item.carts,capacity);
+    });
+    let remaining = total;
+    const plans = rounds.map(groups => {
+      const round = {groups:[],pots:0,carts:0,top:0,short:0,equivalent:0,hours:0};
+      for (const {presetId,pots} of groups) {
+        const item = pool.get(presetId);
+        if (!item || !item.left || round.pots===POTS || !Number.isInteger(pots) || pots<1) continue;
+        const count = Math.min(pots,item.left,POTS-round.pots);
+        const carts = count*CARTS_PER_POT;
+        const base = Math.min(carts,item.carts-(item.left-count));
+        // Reserve the last carts of this specification first, including unassigned pots.
+        const laterCapacity = (item.left-count)*CARTS_PER_POT*TOP_PER_CART;
+        const top = Math.min(carts*TOP_PER_CART,Math.max(0,item.top-item.short-laterCapacity));
+        const short = item.left===count ? item.short : 0;
+        const equivalent = base+(top+short)/BASKETS_PER_CART;
+        const hours = item.rate>0 && Number.isFinite(item.rate) ? equivalent/item.rate : null;
+        round.groups.push({presetId,name:item.name,pots:count,carts,top,short,equivalent,hours});
+        round.pots += count;
+        round.carts += carts;
+        round.top += top;
+        round.short += short;
+        round.equivalent += equivalent;
+        round.hours = hours===null || round.hours===null ? null : round.hours+hours;
+        item.left -= count;
+        remaining -= count;
+        item.carts -= base;
+      }
+      return round;
+    });
+    return {pool,plans,remaining,total};
+  }
+
+  const api = { POTS, CARTS_PER_POT, STAGGER_MIN, TRANSFER_MIN, parseDuration, durationText, parseLocalDateTime, resolveStartTime, roundName, potOrder, buildSchedule, statusAt, materialPlan, allocateMaterial };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.Schedule = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -17,6 +17,51 @@
   </header>
 
   <main>
+    <nav class="plan-tabs" aria-label="生产计划">
+      <button data-page="cook" aria-pressed="true">蒸煮排程</button>
+      <button data-page="material" aria-pressed="false">原料出库计划</button>
+      <button data-page="rates" aria-pressed="false">规格库</button>
+    </nav>
+    <section id="material" hidden>
+      <div class="page-heading">
+        <div><p class="eyebrow">原料出库 → 解冻 → 蒸煮</p><h1>原料出库计划</h1>
+          <p class="intro">选好规格后，四行任选一项填写。绿色标出每列最后编辑的值，其余三项自动换算。</p></div>
+        <div class="field"><label for="material-day">出库日期</label><input type="date" id="material-day"></div>
+      </div>
+      <section class="panel template-panel">
+        <div class="template-controls">
+          <div class="field"><label for="template-list">出库模板库</label><select id="template-list"></select></div>
+          <div class="plan-actions">
+            <button class="button primary" id="template-use">引用模板</button>
+            <button class="button" id="template-update" title="用当前出库计划替换所选模板">更新模板</button>
+            <button class="button danger" id="template-delete">删除</button>
+          </div>
+          <div class="field"><label for="template-name">新模板名称</label><input id="template-name" maxlength="60" placeholder="如：10以上100吨"></div>
+          <div class="plan-actions">
+            <button class="button primary" id="template-save">另存为模板</button>
+            <button class="button" id="material-new">新建空白计划</button>
+          </div>
+        </div>
+        <p id="template-note" role="status">引用后保留本次出库日期，按当前规格库换算。修改计划不会自动覆盖模板。</p>
+      </section>
+      <section class="panel">
+        <div class="section-heading"><h2>分规格出库明细</h2><div class="plan-actions">
+          <button class="button" data-page="rates">编辑规格库</button>
+          <button class="button primary" id="material-add">＋ 增加列</button>
+        </div></div>
+        <div class="table-scroll" id="material-grid"></div>
+        <div id="material-issues" aria-live="polite"></div>
+        <p class="hint">输入吨数或去皮小时数时，车数四舍五入。输入锅数按每锅 6 车反推；由车数算锅数时，每列余 1–2 车不加锅，余 3–5 车加一锅。去皮工时不含休息和等待。</p>
+      </section>
+      <section class="panel" id="allocation">
+        <div class="section-heading"><div><p class="eyebrow">原料出库 / 分轮安排</p><h2>解冻与蒸煮轮次</h2></div>
+          <button class="button primary" id="add-allocation">＋ 添加轮次</button></div>
+        <div id="allocation-stock" aria-live="polite"></div>
+        <div id="allocation-rounds"></div>
+        <p class="hint">每轮最多 15 锅，每锅 6 车。每车正常装 16 筐，最多加 2 筐帽子，从同规格最后一车往前加。轮次去皮工时按含帽子的鱼量计算。出库量减少时优先保留前轮。</p>
+      </section>
+    </section>
+    <div id="cook">
     <section class="page-heading">
       <div><p class="eyebrow">生产调度 / 排程总览</p><h1>蒸煮与喷淋计划</h1><p class="intro">15 个锅位与对应喷淋栏，逐锅核对出锅、喷淋、喷雾和待生产时间。</p></div>
       <div class="rules"><a class="button primary" href="#peel">查看去皮与库存 ↓</a><span>每锅最多 6 车</span><span>每轮最多 15 锅</span></div>
@@ -61,11 +106,6 @@
         </div>
       </div>
     </section>
-    <section class="panel catalog-panel" id="rates">
-      <div class="section-heading"><div><p class="eyebrow">规格资料</p><h2>规格时长库</h2></div><button type="button" class="button primary" id="add-preset">＋ 添加规格</button></div>
-      <div id="catalog"></div>
-      <p class="hint">喷雾从进喷雾间开始，结束后才能去皮。时长可填 0:30 或 30（分钟），留空或 0 表示直接待生产。轮次中的高级覆盖与逐锅时长仍可在“逐锅更改”里设置。</p>
-    </section>
 
     <section class="panel alert-panel">
       <div class="section-heading"><div><p class="eyebrow">03 / 冲突核对</p><h2>后轮出锅检查</h2></div><span class="count-badge" id="warning-count"></span></div>
@@ -84,6 +124,12 @@
       <div class="table-scroll"><table><thead><tr><th>锅次</th><th>规格</th><th>车数</th><th>进锅</th><th>出锅</th><th>进喷淋</th><th>喷淋结束</th><th>进喷雾间</th><th>喷雾结束（待生产）</th><th>当前状态</th></tr></thead><tbody id="detail-body"></tbody></table></div>
     </section>
     <footer>待生产余量按喷雾结束时间和去皮速度估算，未核算实际锅位占用。</footer>
+    </div>
+    <section class="panel catalog-panel" id="rates" hidden>
+      <div class="section-heading"><div><p class="eyebrow">出库与蒸煮共用</p><h2>规格时长库</h2></div><button type="button" class="button primary" id="add-preset">＋ 添加规格</button></div>
+      <p class="catalog-note">单车重量用于出库换算，去皮速度用于出库工时和去皮排程。喷雾从进喷雾间开始，时长可填 0:30 或 30（分钟），留空或 0 表示直接待生产。</p>
+      <div id="catalog"></div>
+    </section>
   </main>
   <script src="./schedule.js"></script>
   <script src="./peeling.js"></script>
